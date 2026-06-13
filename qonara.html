@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#05060a">
+<title>QONARA SCAN</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --cyan:#00f0ff;
+    --magenta:#ff2d95;
+    --bg:#05060a;
+  }
+  *{ margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; overflow:hidden; background:var(--bg); touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+  body{ font-family:'Orbitron', ui-monospace, 'SF Mono', Menlo, monospace; color:var(--cyan); }
+
+  #cam{
+    position:fixed; inset:0; width:100%; height:100%;
+    object-fit:cover; background:var(--bg);
+  }
+  #cam.mirror{ transform:scaleX(-1); }
+  #fx{ position:fixed; inset:0; width:100%; height:100%; }
+
+  /* CRT scanlines + vignette */
+  #crt{
+    position:fixed; inset:0; pointer-events:none;
+    background:
+      repeating-linear-gradient(0deg, rgba(0,0,0,.16) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%);
+  }
+
+  /* HUD chrome */
+  .hud{ position:fixed; pointer-events:none; font-size:11px; letter-spacing:.18em;
+        text-shadow:0 0 8px rgba(0,240,255,.8); white-space:pre; line-height:1.7; }
+  #hud-tl{ top:max(14px, env(safe-area-inset-top)); left:16px; }
+  #hud-tr{ top:max(14px, env(safe-area-inset-top)); right:16px; text-align:right; }
+  #hud-bl{ bottom:max(14px, env(safe-area-inset-bottom)); left:16px; opacity:.7; }
+  #status{
+    position:fixed; left:0; right:0; bottom:max(56px, calc(env(safe-area-inset-bottom) + 42px));
+    text-align:center; font-size:13px; letter-spacing:.3em; pointer-events:none;
+    text-shadow:0 0 10px rgba(0,240,255,.9);
+    animation:blink 1.2s steps(2) infinite;
+  }
+  @keyframes blink{ 50%{ opacity:.45; } }
+
+  /* result overlay */
+  #result{
+    position:fixed; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:10px; text-align:center;
+    background:radial-gradient(ellipse at center, rgba(5,6,10,.35) 0%, rgba(5,6,10,.82) 100%);
+    opacity:0; pointer-events:none; transition:opacity .35s;
+  }
+  #result.show{ opacity:1; pointer-events:auto; }
+  .r-label{ font-size:12px; letter-spacing:.5em; opacity:.8; }
+  .r-pct{
+    font-size:clamp(72px, 24vw, 180px); font-weight:900; line-height:1;
+    color:#fff; text-shadow:0 0 18px var(--cyan), 0 0 60px var(--cyan);
+  }
+  .r-name{
+    font-size:clamp(34px, 11vw, 84px); font-weight:900; letter-spacing:.22em;
+    color:var(--magenta); text-shadow:0 0 14px var(--magenta), 0 0 50px var(--magenta);
+    padding-left:.22em; /* visually recenter letter-spaced text */
+  }
+  .r-verdict{ font-size:13px; letter-spacing:.25em; color:#cfeff5; margin-top:6px; }
+  .r-again{ font-size:11px; letter-spacing:.3em; opacity:.65; margin-top:26px; animation:blink 1.4s steps(2) infinite; }
+  #result.show .r-pct, #result.show .r-name{ animation:stamp .45s cubic-bezier(.2,1.6,.4,1) both; }
+  #result.show .r-name{ animation-delay:.12s; }
+  @keyframes stamp{ from{ transform:scale(2.2); opacity:0; } to{ transform:scale(1); opacity:1; } }
+
+  /* start screen */
+  #start{
+    position:fixed; inset:0; z-index:10; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:18px; background:var(--bg); text-align:center;
+  }
+  #start h1{
+    font-size:clamp(30px, 9vw, 64px); font-weight:900; letter-spacing:.3em; padding-left:.3em;
+    color:#fff; text-shadow:0 0 14px var(--cyan), 0 0 50px var(--cyan);
+  }
+  #start p{ font-size:11px; letter-spacing:.3em; opacity:.7; max-width:80%; line-height:2; }
+  #startBtn{
+    margin-top:22px; padding:16px 44px; font-family:inherit; font-size:14px; font-weight:700;
+    letter-spacing:.35em; padding-left:calc(44px + .35em); color:var(--bg); background:var(--cyan);
+    border:none; cursor:pointer; box-shadow:0 0 24px rgba(0,240,255,.8), 0 0 80px rgba(0,240,255,.35);
+    clip-path:polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  }
+  #startBtn:active{ transform:scale(.96); }
+  #start.hidden, #error.hidden{ display:none; }
+
+  #error{
+    position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center;
+    background:var(--bg); padding:30px; text-align:center;
+    font-size:12px; letter-spacing:.12em; line-height:2.2; color:#ffb3d1;
+  }
+</style>
+</head>
+<body>
+
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="fx"></canvas>
+<div id="crt"></div>
+
+<div class="hud" id="hud-tl">QONARA SCAN v1.0
+BIOMETRIC LINK ████</div>
+<div class="hud" id="hud-tr"></div>
+<div class="hud" id="hud-bl">CAM-0 // FRONT</div>
+<div id="status"></div>
+
+<div id="result">
+  <div class="r-label">QONARA INDEX</div>
+  <div class="r-pct">0%</div>
+  <div class="r-name">QONARA</div>
+  <div class="r-verdict"></div>
+  <div class="r-again">TAP TO SCAN AGAIN</div>
+</div>
+
+<div id="start">
+  <h1>QONARA SCAN</h1>
+  <p>FACIAL ANALYSIS PROTOCOL<br>DETERMINES YOUR QONARA INDEX</p>
+  <button id="startBtn">INITIATE</button>
+</div>
+
+<div id="error" class="hidden"></div>
+
+<script type="module">
+const params   = new URLSearchParams(location.search);
+const DEMO     = params.has('demo');
+const JUMP     = params.get('state');          // search | scan | result (demo only)
+const FIXEDPCT = params.has('pct') ? +params.get('pct') : null;
+
+const video   = document.getElementById('cam');
+const canvas  = document.getElementById('fx');
+const ctx     = canvas.getContext('2d');
+const statusEl= document.getElementById('status');
+const hudTR   = document.getElementById('hud-tr');
+const resultEl= document.getElementById('result');
+const startEl = document.getElementById('start');
+const errorEl = document.getElementById('error');
+
+const CYAN = '#00f0ff', MAGENTA = '#ff2d95';
+const SCAN_MS = 2600, LOCK_MS = 700;
+
+const SCAN_LINES = [
+  'MAPPING FACIAL GEOMETRY',
+  'CALIBRATING QONARA INDEX',
+  'ANALYZING AURA SPECTRUM',
+  'CROSS-REFERENCING DATABASE',
+  'COMPUTING FINAL VERDICT',
+];
+const VERDICTS = [
+  [90, 'CERTIFIED QONARA. ABSOLUTE.'],
+  [70, 'STRONG QONARA ENERGY.'],
+  [40, 'PARTIAL QONARA DETECTED.'],
+  [10, 'TRACE AMOUNTS OF QONARA.'],
+  [ 0, 'NOT QONARA. STAY ALERT.'],
+];
+
+// ---------- state ----------
+let state = 'BOOT';            // BOOT | SEARCH | LOCK | SCAN | RESULT
+let stateT0 = 0;               // when current state began
+let lastSeen = 0;              // last time a face was detected
+let face = null;               // smoothed {x,y,w,h,kps:[{x,y}...]} in screen px
+let finalPct = 0;
+let detector = null;           // MediaPipe FaceDetector or null (lite mode)
+let dpr = 1;
+
+function setState(s, now){
+  state = s; stateT0 = now;
+  if (s === 'SEARCH') statusEl.textContent = 'SEARCHING FOR SUBJECT';
+  if (s === 'LOCK')   statusEl.textContent = 'TARGET ACQUIRED — HOLD STILL';
+  if (s === 'RESULT') statusEl.textContent = '';
+  if (s === 'SCAN'){
+    finalPct = FIXEDPCT ?? Math.floor(Math.random() * 101);
+  }
+}
+
+function showResult(){
+  resultEl.querySelector('.r-pct').textContent = finalPct + '%';
+  resultEl.querySelector('.r-verdict').textContent = VERDICTS.find(([min]) => finalPct >= min)[1];
+  resultEl.classList.add('show');
+}
+
+addEventListener('pointerdown', e => {
+  if (state === 'RESULT'){
+    resultEl.classList.remove('show');
+    setState('SEARCH', performance.now());
+  }
+});
+
+// ---------- canvas ----------
+function resize(){
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width  = innerWidth  * dpr;
+  canvas.height = innerHeight * dpr;
+}
+addEventListener('resize', resize);
+resize();
+
+// map video-frame coords -> screen coords (object-fit:cover + mirror)
+function videoToScreen(bx, by, bw, bh){
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const s  = Math.max(innerWidth / vw, innerHeight / vh);
+  const ox = (innerWidth  - vw * s) / 2;
+  const oy = (innerHeight - vh * s) / 2;
+  const x  = vw - bx - bw; // mirrored front cam
+  return { x: ox + x * s, y: oy + by * s, w: bw * s, h: bh * s, s, ox, oy, vw };
+}
+
+// ---------- face sources ----------
+function demoFace(t){
+  const m = Math.min(innerWidth, innerHeight);
+  const w = m * 0.42, h = w * 1.25;
+  const x = innerWidth  / 2 - w / 2 + Math.sin(t / 900)  * 14;
+  const y = innerHeight / 2 - h / 2 + Math.cos(t / 1100) * 10;
+  const kp = (fx, fy) => ({ x: x + w * fx, y: y + h * fy });
+  return { x, y, w, h, kps: [kp(.32,.38), kp(.68,.38), kp(.5,.58), kp(.5,.78), kp(.08,.5), kp(.92,.5)] };
+}
+
+function realFace(now){
+  if (!detector || video.readyState < 2) return null;
+  const res = detector.detectForVideo(video, now);
+  const d = res.detections && res.detections[0];
+  if (!d) return null;
+  const b = d.boundingBox;
+  const m = videoToScreen(b.originX, b.originY, b.width, b.height);
+  const kps = (d.keypoints || []).map(k => ({
+    x: m.ox + (1 - k.x) * m.vw * m.s,
+    y: m.oy + k.y * (video.videoHeight) * m.s,
+  }));
+  return { x: m.x, y: m.y, w: m.w, h: m.h, kps };
+}
+
+function liteFace(t){
+  // no model loaded (offline) — fake a centered face so the toy still works
+  return demoFace(t);
+}
+
+// ---------- drawing ----------
+function brackets(f, t, col){
+  const L = Math.min(f.w, f.h) * 0.22;
+  const pulse = 1 + Math.sin(t / 300) * 0.04;
+  const x = f.x - 8 * pulse, y = f.y - 8 * pulse;
+  const w = f.w + 16 * pulse, h = f.h + 16 * pulse;
+  ctx.strokeStyle = col; ctx.lineWidth = 3;
+  ctx.shadowColor = col; ctx.shadowBlur = 14;
+  const c = [[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]];
+  for (const [cx, cy, sx, sy] of c){
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * L, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + sy * L);
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+}
+
+function reticle(f, t){
+  const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+  const r = Math.max(f.w, f.h) * 0.62;
+  ctx.strokeStyle = CYAN; ctx.lineWidth = 1.5;
+  ctx.shadowColor = CYAN; ctx.shadowBlur = 8;
+  for (const [rr, speed, dash] of [[r, 0.0009, [26, 18]], [r * 1.12, -0.0006, [6, 22]]]){
+    ctx.setLineDash(dash);
+    ctx.lineDashOffset = -t * speed * rr;
+    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.setLineDash([]); ctx.shadowBlur = 0;
+}
+
+function keypoints(f){
+  ctx.fillStyle = MAGENTA;
+  ctx.shadowColor = MAGENTA; ctx.shadowBlur = 10;
+  for (const k of f.kps || []){
+    ctx.beginPath(); ctx.arc(k.x, k.y, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+}
+
+function scanSweep(f, prog){
+  const y = f.y + f.h * prog;
+  const g = ctx.createLinearGradient(0, y - 26, 0, y + 26);
+  g.addColorStop(0, 'rgba(0,240,255,0)');
+  g.addColorStop(.5, 'rgba(0,240,255,.30)');
+  g.addColorStop(1, 'rgba(0,240,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(f.x - 14, y - 26, f.w + 28, 52);
+  ctx.strokeStyle = CYAN; ctx.lineWidth = 2;
+  ctx.shadowColor = CYAN; ctx.shadowBlur = 16;
+  ctx.beginPath(); ctx.moveTo(f.x - 14, y); ctx.lineTo(f.x + f.w + 14, y); ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function lockRing(f, prog){
+  const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+  const r = Math.max(f.w, f.h) * 0.72;
+  ctx.strokeStyle = MAGENTA; ctx.lineWidth = 4;
+  ctx.shadowColor = MAGENTA; ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+// idle search reticle drifting in the middle
+function searchReticle(t){
+  const cx = innerWidth / 2 + Math.sin(t / 1300) * 30;
+  const cy = innerHeight / 2 + Math.cos(t / 1700) * 22;
+  const r = Math.min(innerWidth, innerHeight) * 0.26;
+  ctx.strokeStyle = 'rgba(0,240,255,.5)'; ctx.lineWidth = 1.5;
+  ctx.setLineDash([14, 12]);
+  ctx.lineDashOffset = -t * 0.05;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 1.25, cy); ctx.lineTo(cx - r * 0.8, cy);
+  ctx.moveTo(cx + r * 0.8, cy);  ctx.lineTo(cx + r * 1.25, cy);
+  ctx.moveTo(cx, cy - r * 1.25); ctx.lineTo(cx, cy - r * 0.8);
+  ctx.moveTo(cx, cy + r * 0.8);  ctx.lineTo(cx, cy + r * 1.25);
+  ctx.stroke();
+}
+
+// drifting particles
+const dots = Array.from({ length: 26 }, () => ({
+  x: Math.random(), y: Math.random(),
+  vy: 0.00002 + Math.random() * 0.00006,
+  r: 0.6 + Math.random() * 1.6,
+}));
+function particles(dt){
+  ctx.fillStyle = 'rgba(0,240,255,.32)';
+  for (const d of dots){
+    d.y -= d.vy * dt;
+    if (d.y < 0) { d.y = 1; d.x = Math.random(); }
+    ctx.beginPath();
+    ctx.arc(d.x * innerWidth, d.y * innerHeight, d.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ---------- main loop ----------
+let prev = performance.now();
+let getFace = liteFace;
+
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt = Math.min(now - prev, 80); prev = now;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  particles(dt);
+
+  if (state === 'BOOT') return;
+
+  // track
+  const raw = getFace(now);
+  if (raw){
+    lastSeen = now;
+    if (!face) face = raw;
+    else {
+      const a = 0.25;
+      for (const p of ['x','y','w','h']) face[p] += (raw[p] - face[p]) * a;
+      face.kps = raw.kps;
+    }
+  }
+  const seen = now - lastSeen < 600;
+
+  if (state === 'SEARCH'){
+    if (seen) setState('LOCK', now);
+    else { face = null; searchReticle(now); }
+  }
+
+  if (state === 'LOCK'){
+    if (!seen){ setState('SEARCH', now); }
+    else if (now - stateT0 >= LOCK_MS){ setState('SCAN', now); }
+    else if (face){
+      brackets(face, now, CYAN);
+      lockRing(face, (now - stateT0) / LOCK_MS);
+      keypoints(face);
+    }
+  }
+
+  if (state === 'SCAN' && face){
+    const el = now - stateT0;
+    const prog = Math.min(el / SCAN_MS, 1);
+    brackets(face, now, CYAN);
+    reticle(face, now);
+    keypoints(face);
+    scanSweep(face, 0.5 - Math.cos(prog * Math.PI * 4) / 2);
+    statusEl.textContent = SCAN_LINES[Math.min(Math.floor(prog * SCAN_LINES.length), SCAN_LINES.length - 1)];
+    hudTR.textContent = 'ANALYZING ' + String(Math.floor(Math.random() * 100)).padStart(2, '0') + '%\n0x' +
+      Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0').toUpperCase();
+    if (prog >= 1){ setState('RESULT', now); showResult(); }
+  } else if (state !== 'SCAN'){
+    hudTR.textContent = state === 'RESULT' ? 'SCAN COMPLETE' : 'STANDBY';
+  }
+
+  if (state === 'RESULT' && face){
+    brackets(face, now, MAGENTA);
+  }
+}
+requestAnimationFrame(loop);
+
+// ---------- boot ----------
+async function loadDetector(){
+  const { FaceDetector, FilesetResolver } =
+    await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm');
+  const fileset = await FilesetResolver.forVisionTasks(
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const opts = delegate => ({
+    baseOptions: {
+      modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite',
+      delegate,
+    },
+    runningMode: 'VIDEO',
+    minDetectionConfidence: 0.5,
+  });
+  try { return await FaceDetector.createFromOptions(fileset, opts('GPU')); }
+  catch { return await FaceDetector.createFromOptions(fileset, opts('CPU')); }
+}
+
+async function startCamera(){
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  });
+  video.srcObject = stream;
+  video.classList.add('mirror');
+  await new Promise(r => { video.onloadedmetadata = r; });
+  await video.play();
+}
+
+async function begin(){
+  startEl.classList.add('hidden');
+  statusEl.textContent = 'BOOTING SENSOR ARRAY';
+
+  if (!DEMO){
+    try {
+      await startCamera();
+    } catch (e){
+      errorEl.innerHTML =
+        'CAMERA UNAVAILABLE<br><br>' +
+        'iPhone needs HTTPS for camera access —<br>open this page from an https:// link.<br><br>' +
+        'Or try demo mode: add <b>?demo=1</b> to the URL.<br><br>' +
+        '<span style="opacity:.6">' + (e && e.name ? e.name : e) + '</span>';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    try {
+      statusEl.textContent = 'LOADING NEURAL CORE';
+      detector = await loadDetector();
+      getFace = realFace;
+    } catch {
+      getFace = liteFace; // offline / model failed: still works as a toy
+      document.getElementById('hud-bl').textContent = 'CAM-0 // FRONT // LITE MODE';
+    }
+  }
+
+  const now = performance.now();
+  if (DEMO && JUMP === 'result'){
+    face = demoFace(now); lastSeen = now;
+    setState('SCAN', now);   // rolls finalPct
+    setState('RESULT', now); showResult();
+  } else if (DEMO && JUMP === 'scan'){
+    face = demoFace(now); lastSeen = now;
+    setState('SCAN', now); stateT0 = now - SCAN_MS * 0.45; // mid-scan
+  } else {
+    setState('SEARCH', now);
+  }
+}
+
+document.getElementById('startBtn').addEventListener('click', begin);
+if (DEMO || params.has('auto')) begin();
+</script>
+</body>
+</html>
